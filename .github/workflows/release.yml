@@ -1,0 +1,80 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag (e.g. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: macos-15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Resolve tag name
+        id: meta
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" ]]; then
+            TAG="${{ inputs.tag }}"
+          else
+            TAG="${GITHUB_REF_NAME}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${TAG#v}" >> "$GITHUB_OUTPUT"
+
+      - name: Build Universal macOS app
+        env:
+          UNIVERSAL: "1"
+          SKIP_INSTALL: "1"
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          chmod +x build.sh register.sh
+          ./build.sh
+
+      - name: Verify Universal binaries and code signature
+        run: |
+          APP="build/WeChatRelay.app"
+          lipo -info "$APP/Contents/MacOS/WeChatRelay"
+          lipo -info "$APP/Contents/PlugIns/WeChatToPDF.appex/Contents/MacOS/WeChatToPDF"
+          lipo -info "$APP/Contents/PlugIns/WeChatToAI.appex/Contents/MacOS/WeChatToAI"
+          codesign --verify --deep --strict --verbose=2 "$APP"
+
+      - name: Package release archive
+        env:
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          mkdir -p dist
+          ARCHIVE="dist/WeChatRelay-${TAG}-macOS-universal.zip"
+          ditto -c -k --sequesterRsrc --keepParent "build/WeChatRelay.app" "$ARCHIVE"
+          (cd dist && shasum -a 256 "WeChatRelay-${TAG}-macOS-universal.zip" > "WeChatRelay-${TAG}-macOS-universal.zip.sha256")
+          ls -lh dist/
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          name: WeChatRelay ${{ steps.meta.outputs.tag }}
+          generate_release_notes: true
+          body: |
+            ### 安装步骤（macOS 13+ / Apple Silicon & Intel 通用）
+
+            1. 下载下方 `WeChatRelay-${{ steps.meta.outputs.tag }}-macOS-universal.zip` 并解压。
+            2. 将 `WeChatRelay.app` 拖入 `/Applications`（应用程序文件夹）。
+            3. 由于当前采用本地 Ad-hoc 自签名（无 Apple 付费公证），打开终端执行一行命令清除下载隔离标记：
+               ```bash
+               xattr -cr /Applications/WeChatRelay.app
+               ```
+            4. 双击打开一次 `WeChatRelay.app`：应用会自动注册并启用两个系统共享扩展；若微信菜单未立即刷新，点窗口里的「打开系统共享设置」确认勾选并重启微信即可。
+          files: |
+            dist/WeChatRelay-${{ steps.meta.outputs.tag }}-macOS-universal.zip
+            dist/WeChatRelay-${{ steps.meta.outputs.tag }}-macOS-universal.zip.sha256

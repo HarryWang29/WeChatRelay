@@ -4,6 +4,7 @@ import Foundation
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private var didReceiveOpenEvent = false
     private var statusWindow: NSWindow?
+    private var statusLabel: NSTextField?
     private var activeWorkCount = 0
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -211,7 +212,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func showSetupWindow() {
         NSApp.setActivationPolicy(.regular)
         let win = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 460, height: 260),
+            contentRect: NSRect(x: 0, y: 0, width: 480, height: 292),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
@@ -222,39 +223,108 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         let content = NSView(frame: win.contentView!.bounds)
 
-        let title = NSTextField(labelWithString: "微信转发扩展已就绪")
+        let title = NSTextField(labelWithString: "微信聊天记录转发助手")
         title.font = NSFont.systemFont(ofSize: 16, weight: .semibold)
-        title.frame = NSRect(x: 24, y: 206, width: 412, height: 24)
+        title.frame = NSRect(x: 24, y: 238, width: 432, height: 24)
         content.addSubview(title)
 
+        let status = NSTextField(labelWithString: "正在检查并启用共享扩展...")
+        status.font = NSFont.systemFont(ofSize: 12, weight: .medium)
+        status.textColor = .secondaryLabelColor
+        status.frame = NSRect(x: 24, y: 210, width: 432, height: 20)
+        content.addSubview(status)
+        self.statusLabel = status
+
         let bodyText = """
-        1. 点击下方「打开系统共享设置」，勾选「聊天记录转 PDF」和「聊天记录发给 AI」。
-        2. 在微信里多选聊天记录 → 合并转发 → 其他应用 → 选择电脑中的应用。
+        1. 点击下方「打开系统共享设置」，确认勾选「聊天记录转 PDF」和「聊天记录发给 AI」。
+        2. 在微信（4.1.13+）中多选消息 → 合并转发 → 其他应用 → 选择电脑中的应用。
         3. 导出目录：~/WeChatExports/
-           • 聊天记录转 PDF：生成带图 A4 PDF 并直接复制到剪贴板（⌘V 可粘贴）。
+           • 聊天记录转 PDF：生成带图 A4 PDF，自动复制 PDF 文件到剪贴板（直接 ⌘V）。
            • 聊天记录发给 AI：解包为 chat.md + media 原图，复制目录路径给 AI。
         """
         let body = NSTextField(wrappingLabelWithString: bodyText)
         body.font = NSFont.systemFont(ofSize: 12.5)
         body.textColor = .secondaryLabelColor
-        body.frame = NSRect(x: 24, y: 74, width: 412, height: 120)
+        body.frame = NSRect(x: 24, y: 74, width: 432, height: 124)
         content.addSubview(body)
 
         let openExtBtn = NSButton(title: "打开系统共享设置", target: self, action: #selector(openSharingSettings))
         openExtBtn.bezelStyle = .rounded
         openExtBtn.keyEquivalent = "\r"
-        openExtBtn.frame = NSRect(x: 24, y: 24, width: 150, height: 32)
+        openExtBtn.frame = NSRect(x: 24, y: 24, width: 144, height: 32)
         content.addSubview(openExtBtn)
+
+        let reregBtn = NSButton(title: "重新注册扩展", target: self, action: #selector(registerExtensionsClicked))
+        reregBtn.bezelStyle = .rounded
+        reregBtn.frame = NSRect(x: 178, y: 24, width: 116, height: 32)
+        content.addSubview(reregBtn)
 
         let openDirBtn = NSButton(title: "打开导出目录", target: self, action: #selector(openExportsFolder))
         openDirBtn.bezelStyle = .rounded
-        openDirBtn.frame = NSRect(x: 186, y: 24, width: 120, height: 32)
+        openDirBtn.frame = NSRect(x: 304, y: 24, width: 116, height: 32)
         content.addSubview(openDirBtn)
 
         win.contentView = content
         win.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         self.statusWindow = win
+
+        registerEmbeddedExtensions()
+    }
+
+    @objc private func registerExtensionsClicked() {
+        statusLabel?.textColor = .secondaryLabelColor
+        statusLabel?.stringValue = "正在重新注册共享扩展..."
+        registerEmbeddedExtensions()
+    }
+
+    private func registerEmbeddedExtensions() {
+        let appURL = Bundle.main.bundleURL
+        let bundleID = Bundle.main.bundleIdentifier ?? "com.wechatrelay.app"
+        let plugInsDir = appURL.appendingPathComponent("Contents/PlugIns", isDirectory: true)
+        let pdfExt = plugInsDir.appendingPathComponent("WeChatToPDF.appex").path
+        let aiExt = plugInsDir.appendingPathComponent("WeChatToAI.appex").path
+
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let lsreg = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+            let commands: [(String, [String])] = [
+                (lsreg, ["-f", appURL.path]),
+                ("/usr/bin/pluginkit", ["-a", pdfExt]),
+                ("/usr/bin/pluginkit", ["-a", aiExt]),
+                ("/usr/bin/pluginkit", ["-e", "use", "-i", "\(bundleID).ToPDF"]),
+                ("/usr/bin/pluginkit", ["-e", "use", "-i", "\(bundleID).ToAI"]),
+            ]
+
+            var failedStep: String?
+            for (exe, args) in commands {
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: exe)
+                proc.arguments = args
+                proc.standardOutput = Pipe()
+                proc.standardError = Pipe()
+                do {
+                    try proc.run()
+                    proc.waitUntilExit()
+                    if proc.terminationStatus != 0 {
+                        failedStep = "\(URL(fileURLWithPath: exe).lastPathComponent) (exit \(proc.terminationStatus))"
+                        break
+                    }
+                } catch {
+                    failedStep = error.localizedDescription
+                    break
+                }
+            }
+
+            DispatchQueue.main.async { [weak self] in
+                if let failedStep {
+                    self?.statusLabel?.textColor = .systemOrange
+                    self?.statusLabel?.stringValue = "自动注册未完成（\(failedStep)），请点击下方打开系统设置手动勾选"
+                } else {
+                    self?.statusLabel?.textColor = .systemGreen
+                    self?.statusLabel?.stringValue = "✓ 两个共享扩展已自动注册并启用（如微信未刷新可重启微信）"
+                }
+            }
+        }
     }
 
     @objc private func openSharingSettings() {

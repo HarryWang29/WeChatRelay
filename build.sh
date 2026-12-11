@@ -7,33 +7,53 @@ RES_DIR="$ROOT_DIR/Resources"
 BUILD_DIR="$ROOT_DIR/build"
 INSTALL_DIR="${INSTALL_DIR:-$HOME/Applications}"
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
+UNIVERSAL="${UNIVERSAL:-0}"
+SKIP_INSTALL="${SKIP_INSTALL:-0}"
+APP_VERSION="${VERSION:-1.0.0}"
+APP_VERSION="${APP_VERSION#v}"
+MIN_MACOS="13.0"
+
 APP_NAME="WeChatRelay.app"
 APP_BUNDLE="$BUILD_DIR/$APP_NAME"
 BUNDLE_ID="com.wechatrelay.app"
 HANDOFF_UTI="com.wechatrelay.handoff"
+SDK_PATH="$(xcrun --show-sdk-path)"
 
 MODULE_CACHE="${TMPDIR:-/tmp}/wechatrelay-module-cache"
 rm -rf "$BUILD_DIR"
-mkdir -p "$BUILD_DIR" "$MODULE_CACHE" "$RES_DIR" "$INSTALL_DIR"
+mkdir -p "$BUILD_DIR" "$MODULE_CACHE" "$RES_DIR"
 export CLANG_MODULE_CACHE_PATH="$MODULE_CACHE"
 
+compile_binary() {
+  local OUTPUT="$1"
+  shift
+  if [[ "$UNIVERSAL" == "1" ]]; then
+    local ARM_OUT="${OUTPUT}.arm64"
+    local X86_OUT="${OUTPUT}.x86_64"
+    swiftc -O -sdk "$SDK_PATH" -target "arm64-apple-macos${MIN_MACOS}" -module-cache-path "$MODULE_CACHE" "$@" -o "$ARM_OUT"
+    swiftc -O -sdk "$SDK_PATH" -target "x86_64-apple-macos${MIN_MACOS}" -module-cache-path "$MODULE_CACHE" "$@" -o "$X86_OUT"
+    lipo -create -output "$OUTPUT" "$ARM_OUT" "$X86_OUT"
+    rm -f "$ARM_OUT" "$X86_OUT"
+  else
+    swiftc -O -sdk "$SDK_PATH" -module-cache-path "$MODULE_CACHE" "$@" -o "$OUTPUT"
+  fi
+}
+
 echo "==> 1. Generating app & extension icons..."
-swiftc -O -module-cache-path "$MODULE_CACHE" "$SRC_DIR/IconGenerator.swift" -framework AppKit -o "$BUILD_DIR/icon_gen"
+swiftc -O -sdk "$SDK_PATH" -module-cache-path "$MODULE_CACHE" "$SRC_DIR/IconGenerator.swift" -framework AppKit -o "$BUILD_DIR/icon_gen"
 "$BUILD_DIR/icon_gen" "$RES_DIR"
 
-echo "==> 2. Building WeChatRelay host binary..."
+echo "==> 2. Building WeChatRelay host binary (version ${APP_VERSION}, universal=${UNIVERSAL})..."
 mkdir -p "$APP_BUNDLE/Contents/MacOS" "$APP_BUNDLE/Contents/Resources" "$APP_BUNDLE/Contents/PlugIns"
-swiftc -O \
+compile_binary "$APP_BUNDLE/Contents/MacOS/WeChatRelay" \
   -parse-as-library \
-  -module-cache-path "$MODULE_CACHE" \
   "$SRC_DIR/ChatProcessor.swift" \
   "$SRC_DIR/PDFRenderer.swift" \
   "$SRC_DIR/HUDToast.swift" \
   "$SRC_DIR/MainApp.swift" \
   -framework AppKit \
   -framework Foundation \
-  -framework WebKit \
-  -o "$APP_BUNDLE/Contents/MacOS/WeChatRelay"
+  -framework WebKit
 
 cp "$RES_DIR/HostIcon.icns" "$APP_BUNDLE/Contents/Resources/HostIcon.icns"
 
@@ -59,11 +79,11 @@ cat > "$APP_BUNDLE/Contents/Info.plist" <<PLIST
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>${APP_VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>${APP_VERSION}</string>
     <key>LSMinimumSystemVersion</key>
-    <string>13.0</string>
+    <string>${MIN_MACOS}</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSHighResolutionCapable</key>
@@ -145,16 +165,14 @@ build_extension() {
   local EXT_DIR="$APP_BUNDLE/Contents/PlugIns/$EXT_NAME.appex"
   mkdir -p "$EXT_DIR/Contents/MacOS" "$EXT_DIR/Contents/Resources"
 
-  swiftc -O \
-    -module-cache-path "$MODULE_CACHE" \
+  compile_binary "$EXT_DIR/Contents/MacOS/$EXT_NAME" \
     -parse-as-library \
     -application-extension \
     -Xlinker -e -Xlinker _NSExtensionMain \
     "$SRC_DIR/ShareExtension.swift" \
     -framework AppKit \
     -framework Foundation \
-    -framework UniformTypeIdentifiers \
-    -o "$EXT_DIR/Contents/MacOS/$EXT_NAME"
+    -framework UniformTypeIdentifiers
 
   cp "$RES_DIR/$ICON_NAME.icns" "$EXT_DIR/Contents/Resources/$ICON_NAME.icns"
 
@@ -180,11 +198,11 @@ build_extension() {
     <key>CFBundlePackageType</key>
     <string>XPC!</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>${APP_VERSION}</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>${APP_VERSION}</string>
     <key>LSMinimumSystemVersion</key>
-    <string>13.0</string>
+    <string>${MIN_MACOS}</string>
     <key>WeChatRelayMode</key>
     <string>${MODE}</string>
     <key>NSExtension</key>
@@ -223,8 +241,12 @@ build_extension "WeChatToAI"  "${BUNDLE_ID}.ToAI"  "聊天记录发给 AI" "AIIc
 echo "==> 3. Signing host app..."
 codesign --force --sign "$SIGN_IDENTITY" --options runtime "$APP_BUNDLE"
 
-echo "==> 4. Installing to $INSTALL_DIR/$APP_NAME..."
-rm -rf "$INSTALL_DIR/$APP_NAME"
-cp -R "$APP_BUNDLE" "$INSTALL_DIR/$APP_NAME"
-
-echo "==> Done! Installed at: $INSTALL_DIR/$APP_NAME"
+if [[ "$SKIP_INSTALL" == "1" ]]; then
+  echo "==> Done! Built at: $APP_BUNDLE"
+else
+  echo "==> 4. Installing to $INSTALL_DIR/$APP_NAME..."
+  mkdir -p "$INSTALL_DIR"
+  rm -rf "$INSTALL_DIR/$APP_NAME"
+  cp -R "$APP_BUNDLE" "$INSTALL_DIR/$APP_NAME"
+  echo "==> Done! Installed at: $INSTALL_DIR/$APP_NAME"
+fi

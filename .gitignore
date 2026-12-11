@@ -1,4 +1,5 @@
 build/
+dist/
 Resources/*.icns
 Resources/*.iconset/
 .DS_Store
